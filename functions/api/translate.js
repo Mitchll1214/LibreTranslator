@@ -24,6 +24,10 @@
  *       示例: https://deeplx.example.com/translate（含 /translate 或不含均可）
  *   DEEPLX_API_TOKEN（可选）— 自定义端点需要 token 鉴权时填写
  *   DEEPLX_ACCESS_PASSWORD（可选）— 前端访问密码，与页面密码一致
+ *   TRANSLATE_FALLBACK_URLS（可选）— 逗号分隔的自定义端点回退链。
+ *       主端点（Google gtx 或 DEEPLX_API_URL）失败/限流时，按顺序尝试这些
+ *       端点，全部失败才返回错误。示例:
+ *       https://a.example.com/translate,https://b.example.com/translate
  */
 
 /* 应用语言代码 → Google 语言代码 */
@@ -75,30 +79,40 @@ async function googleTranslate(payload) {
         q,
     });
 
-    const upstream = await fetch(
+    const headers = {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'Accept': 'application/json',
+        'User-Agent': 'Mozilla/5.0',
+    };
+
+    /* 429 限流自动重试一次（Google gtx 限流常见且多为瞬态） */
+    let upstream = await fetch(
         'https://translate.googleapis.com/translate_a/single',
-        {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-                'Accept': 'application/json',
-                'User-Agent': 'Mozilla/5.0',
-            },
-            body,
-        }
+        { method: 'POST', headers, body, signal: AbortSignal.timeout(10000) }
     );
+    if (upstream.status === 429) {
+        await new Promise((r) => setTimeout(r, 900));
+        upstream = await fetch(
+            'https://translate.googleapis.com/translate_a/single',
+            { method: 'POST', headers, body, signal: AbortSignal.timeout(10000) }
+        );
+    }
 
     const text = await upstream.text();
+
+    // 先检查状态码（429/5xx），再解析 JSON —— 这样限流时有明确诊断
+    if (!upstream.ok) {
+        const why = upstream.status === 429
+            ? 'Google free endpoint rate limit (429). Too many requests from this server IP.'
+            : 'Google endpoint error (status ' + upstream.status + ')';
+        throw new Error(why);
+    }
+
     let data;
     try {
         data = JSON.parse(text);
     } catch (e) {
         throw new Error('Google endpoint returned non-JSON (status ' + upstream.status + ')');
-    }
-
-    // 先检查状态码（429/5xx 即便是 JSON 也是错误），再检查空翻译
-    if (!upstream.ok) {
-        throw new Error('Google endpoint error (status ' + upstream.status + ')');
     }
 
     // gtx 响应: [ [ [ "译文", "原文", null, null, 10 ], ... ], null, "detectedLang", ... ]
@@ -120,17 +134,22 @@ async function googleTranslate(payload) {
     };
 }
 
-/* 自定义端点（DeepLX 契约）调用 */
-async function customTranslate(payload, env) {
-    const apiBase = env.DEEPLX_API_URL;
+/* 自定义端点（DeepLX 契约）调用。baseUrl 可来自 DEEPLX_API_URL 或回退端点列表 */
+async function customTranslate(payload, env, baseUrl) {
+    const apiBase = baseUrl || env.DEEPLX_API_URL;
+    if (!apiBase) {
+        throw new Error('Custom endpoint URL is missing.');
+    }
     let upstreamUrl;
     try {
         upstreamUrl = new URL(apiBase);
     } catch (e) {
-        throw new Error('Invalid DEEPLX_API_URL: ' + (e && e.message ? e.message : String(e)));
+        throw new Error('Invalid custom endpoint URL: ' + (e && e.message ? e.message : String(e)));
     }
     const path = upstreamUrl.pathname.replace(/\/+$/, '');
     upstreamUrl.pathname = path.endsWith('/translate') ? path : path + '/translate';
+    /* 注：DEEPLX_API_TOKEN 会附带在所有自定义端点（含回退链）上——
+       各端点若为自建 DeepLX 均需该 token，统一附带是预期行为 */
     if (!upstreamUrl.searchParams.has('token') && env.DEEPLX_API_TOKEN) {
         upstreamUrl.searchParams.set('token', env.DEEPLX_API_TOKEN);
     }
@@ -143,6 +162,7 @@ async function customTranslate(payload, env) {
     const upstream = await fetch(upstreamUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
         body: JSON.stringify(body),
     });
 
@@ -189,12 +209,37 @@ export async function onRequestPost(context) {
             return json({ code: 400, message: 'Missing text.' }, 400);
         }
 
-        // 3) 选择端点：配置了 DEEPLX_API_URL → 自定义；否则 Google gtx
-        let result;
-        if (env.DEEPLX_API_URL) {
-            result = await customTranslate(payload, env);
-        } else {
-            result = await googleTranslate(payload);
+        // 3) 端点选择与回退：
+        //    主端点 = DEEPLX_API_URL（配置时）否则 Google gtx；
+        //    失败时依次尝试 TRANSLATE_FALLBACK_URLS（逗号分隔的自定义端点）。
+        const primary = env.DEEPLX_API_URL ? () => customTranslate(payload, env) : () => googleTranslate(payload);
+        const fallbackUrls = (env.TRANSLATE_FALLBACK_URLS || '')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+        let result = null;
+        let lastError = null;
+        try {
+            result = await primary();
+        } catch (err) {
+            lastError = err;
+        }
+
+        if (!result) {
+            for (const fbUrl of fallbackUrls) {
+                try {
+                    result = await customTranslate(payload, env, fbUrl);
+                    break;
+                } catch (err) {
+                    lastError = err;
+                }
+            }
+        }
+
+        if (!result) {
+            const msg = lastError && lastError.message ? lastError.message : 'All endpoints failed.';
+            return json({ code: 502, message: msg }, 502);
         }
 
         // 4) 返回统一契约 {code:200, data, detected_language}

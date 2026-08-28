@@ -66,6 +66,7 @@ npm start
 | --- | --- | --- |
 | `DEEPLX_API_URL` | ❌ | 默认使用 Google 免费翻译端点，无需配置。切换自建 DeepLX 时填写其地址（含或不含 `/translate` 均可，函数自动补全） |
 | `DEEPLX_API_TOKEN` | ❌ | 自定义端点需要 token 鉴权时填写（Google gtx 不需要） |
+| `TRANSLATE_FALLBACK_URLS` | ❌ | 逗号分隔的回退端点链。主端点（Google gtx 或 `DEEPLX_API_URL`）失败/限流时按顺序尝试这些 DeepLX 兼容端点，全部失败才报错。示例：`https://a.example.com/translate,https://b.example.com/translate` |
 | `DEEPLX_ACCESS_PASSWORD` | ❌ | 防滥用访问密码。配置后前端必须携带正确密码才能调用翻译接口（推荐开启） |
 | `REACT_APP_PASSWORD` | ❌ | 页面访问密码（可选，页面级门禁；会被内联进前端，仅作弱保护） |
 

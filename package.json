@@ -12,9 +12,10 @@
   "scripts": {
     "start": "react-scripts start",
     "build": "export NODE_OPTIONS=--openssl-legacy-provider && react-scripts build",
-    "test": "node test/offline.mjs && node test/stream-client.mjs",
+    "test": "node test/offline.mjs && node test/stream-client.mjs && node test/health.mjs",
     "test:api": "node test/offline.mjs",
     "test:stream": "node test/stream-client.mjs",
+    "test:health": "node test/health.mjs",
     "eject": "react-scripts eject"
   }
 }

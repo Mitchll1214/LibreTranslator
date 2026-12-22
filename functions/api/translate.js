@@ -380,15 +380,17 @@ function indexPayload(prompt, model, stream) {
     };
 }
 
-async function indexFetch(env, payload, signal) {
+async function indexFetch(env, payload, timeoutMs) {
     const headers = {
         'Content-Type': 'application/json',
         Accept: payload.stream ? 'text/event-stream' : 'application/json',
-        'User-Agent': 'LibreTranslator/1.1 (+pages-function)',
+        /* 与官方客户端一致的 UA：上游对陌生 UA 可能直接拒绝或降级 */
+        'User-Agent': 'Index-Translate-Client/1.0',
     };
     const token = env.INDEX_API_TOKEN;
     if (token) headers.Authorization = `Bearer ${token}`;
 
+    const signal = typeof timeoutMs === 'number' ? AbortSignal.timeout(timeoutMs) : timeoutMs;
     return fetch(indexEndpoint(env), {
         method: 'POST',
         headers,
@@ -400,7 +402,7 @@ async function indexFetch(env, payload, signal) {
 /** 非流式：一次拿完整译文 */
 async function indexTranslateOnce(env, prompt, model, timeoutMs) {
     return withRetry(async () => {
-        const res = await indexFetch(env, indexPayload(prompt, model, false), AbortSignal.timeout(timeoutMs));
+        const res = await indexFetch(env, indexPayload(prompt, model, false), timeoutMs);
         const raw = await res.text();
 
         if (!res.ok) {
@@ -414,10 +416,10 @@ async function indexTranslateOnce(env, prompt, model, timeoutMs) {
         try {
             data = JSON.parse(raw);
         } catch (e) {
-            throw new Error(`Index-Translate 返回非 JSON（HTTP ${res.status}）`);
+            throw new Error(`Index-Translate 返回非 JSON（HTTP ${res.status}）: ${raw.slice(0, 120)}`);
         }
         const choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
-        if (!choice) throw new Error('Index-Translate 响应缺少 choices');
+        if (!choice) throw new Error(`Index-Translate 响应缺少 choices: ${raw.slice(0, 120)}`);
 
         const content = stripThink(choice.message && choice.message.content);
         if (!content) {
@@ -430,7 +432,7 @@ async function indexTranslateOnce(env, prompt, model, timeoutMs) {
 
 /** 流式：逐 token 回调 */
 async function indexTranslateStream(env, prompt, model, timeoutMs, onDelta) {
-    const res = await indexFetch(env, indexPayload(prompt, model, true), AbortSignal.timeout(timeoutMs));
+    const res = await indexFetch(env, indexPayload(prompt, model, true), timeoutMs);
     if (!res.ok || !res.body) {
         const raw = await res.text().catch(() => '');
         throw new Error(`Index-Translate HTTP ${res.status}${raw ? ': ' + raw.slice(0, 160) : ''}`);
@@ -686,26 +688,37 @@ function buildEngines(payload, env) {
  *
  * 流式模式下有个坑：若主引擎已经吐出部分 delta 才失败，再切到备用引擎
  * 会把这段文字重复推给前端。所以这里跟踪已推送长度 —— 一旦推过内容，
- * 该块就只认主引擎，失败直接把错误抛给调用方，不再降级。 */
+ * 该块就只认主引擎，失败直接把错误抛给调用方，不再降级。
+ *
+ * 另一个坑：以前只保留最后一个引擎的错误，导致真正的根因（比如 Index 挂了）
+ * 被兜底引擎的错误（比如 Google 429）覆盖，前端只看到假象。现在把所有引擎的
+ * 失败原因都收集起来一并上报。 */
 async function translateChunk(chunkText, ctx) {
     const { payload, env, model, srcLang, tgtLang, engines, timeoutMs, onDelta } = ctx;
     const prompt = buildPrompt(chunkText, srcLang.name, tgtLang.name, payload);
 
-    let lastError = null;
+    const failures = [];
     let emitted = 0;
 
     for (const engine of engines) {
+        const label = typeof engine === 'object' && engine.custom ? 'custom' : engine;
         try {
             if (engine === 'index') {
-                if (onDelta) {
-                    const r = await indexTranslateStream(env, prompt, model, timeoutMs, (piece) => {
-                        emitted += piece.length;
-                        onDelta(piece);
-                    });
-                    return { text: r.text, engine: 'index', usage: r.usage };
-                }
-                const r = await indexTranslateOnce(env, prompt, model, timeoutMs);
-                return { text: r.text, engine: 'index', usage: r.usage };
+                /* 包一层：把推送长度回传给本函数的 emitted，
+                   否则「已推流就不再降级」的保护会失效 */
+                const r = await indexTranslateWithFallback(
+                    env,
+                    prompt,
+                    model,
+                    timeoutMs,
+                    onDelta
+                        ? (piece) => {
+                            emitted += piece.length;
+                            onDelta(piece);
+                        }
+                        : null
+                );
+                return { text: r.text, engine: 'index', usage: r.usage, model: r.model };
             }
             if (engine === 'google') {
                 const r = await googleTranslate({ ...payload, text: chunkText }, env, timeoutMs);
@@ -718,11 +731,55 @@ async function translateChunk(chunkText, ctx) {
                 return { text: r.text, engine: 'custom', usage: null };
             }
         } catch (err) {
-            lastError = err;
+            failures.push(`${label}: ${err && err.message ? err.message : String(err)}`);
             if (emitted > 0) break; // 已推流，不能换引擎重来
         }
     }
-    throw lastError || new Error('所有翻译引擎均失败');
+
+    /* 全部失败：把每个引擎的原因都列出来，别让兜底引擎的错误盖住根因 */
+    const detail = failures.length ? failures.join(' | ') : '未配置任何可用引擎';
+    const err = new Error(`所有翻译引擎均失败 → ${detail}`);
+    err.failures = failures;
+    throw err;
+}
+
+/** Index 引擎专用：主模型失败时自动换轻量模型再试一次
+ *
+ * 9B / 35B 在高峰期可能过载或排队超时，2B 通常仍然可用。
+ * 译文质量略有下降，但比整个请求失败好得多。 */
+async function indexTranslateWithFallback(env, prompt, model, timeoutMs, onDelta) {
+    const chain = [model];
+    const lighter = model === 'Index-Translate-2B' ? null : 'Index-Translate-2B';
+    if (lighter) chain.push(lighter);
+
+    const errors = [];
+    let emitted = 0;
+
+    for (const m of chain) {
+        try {
+            if (onDelta) {
+                try {
+                    const r = await indexTranslateStream(env, prompt, m, timeoutMs, (piece) => {
+                        emitted += piece.length;
+                        onDelta(piece);
+                    });
+                    return { text: r.text, usage: r.usage, model: m };
+                } catch (streamErr) {
+                    if (emitted > 0) throw streamErr;
+                    errors.push(`${m}(stream): ${streamErr.message}`);
+                    const r = await indexTranslateOnce(env, prompt, m, timeoutMs);
+                    onDelta(r.text);
+                    return { text: r.text, usage: r.usage, model: m };
+                }
+            }
+            const r = await indexTranslateOnce(env, prompt, m, timeoutMs);
+            return { text: r.text, usage: r.usage, model: m };
+        } catch (err) {
+            errors.push(`${m}: ${err && err.message ? err.message : String(err)}`);
+            if (emitted > 0) break;
+        }
+    }
+    throw new Error(errors.join(' | '));
 }
 
 /** 非流式：切块 + 限并发 + 还原结构 */
@@ -733,7 +790,14 @@ async function translateBuffered(ctx) {
 
     if (text.length <= limit) {
         const r = await translateChunk(text, ctx);
-        return { data: r.text, engine: r.engine, detected: r.detected || '', chunks: 1, usage: r.usage };
+        return {
+            data: r.text,
+            engine: r.engine,
+            model: r.model,
+            detected: r.detected || '',
+            chunks: 1,
+            usage: r.usage,
+        };
     }
 
     const chunks = chunkText(text, limit);
@@ -753,6 +817,8 @@ async function translateBuffered(ctx) {
     return {
         data,
         engine: results[0] && results[0].engine,
+        /* 降级过的模型要如实回报，否则界面显示 9B 实际跑的 2B */
+        model: (results[0] && results[0].model) || ctx.model,
         detected: (results[0] && results[0].detected) || '',
         chunks: chunks.length,
         usage: results.reduce((acc, r) => {
@@ -786,6 +852,7 @@ function translateStreaming(ctx, env) {
 
                 let full = '';
                 let engine = '';
+                let usedModel = '';
 
                 send({ type: 'start', chunks: chunks.length, model: ctx.model });
 
@@ -799,6 +866,7 @@ function translateStreaming(ctx, env) {
                         },
                     });
                     engine = engine || r.engine;
+                    usedModel = usedModel || r.model || '';
 
                     const suffix = chunk.suffix;
                     if (suffix.includes('\n')) {
@@ -814,7 +882,8 @@ function translateStreaming(ctx, env) {
                     done: true,
                     data: full,
                     engine,
-                    model: ctx.model,
+                    /* 降级过的模型如实回报 */
+                    model: usedModel || ctx.model,
                     detected_language: detected,
                     elapsed_ms: Date.now() - startedAt,
                     chunks: chunks.length,
@@ -908,7 +977,7 @@ export async function onRequestPost(context) {
                 ? String(payload.source_lang).toUpperCase()
                 : detectLanguage(payload.text)),
             engine: result.engine,
-            model,
+            model: result.model || model,
             cached: false,
             elapsed_ms: Date.now() - startedAt,
             chunks: result.chunks,

@@ -102,6 +102,50 @@ data: {"done":true,"data":"你好，世界","engine":"index","elapsed_ms":412,"c
 | `413` | 文本超过 60000 字符 |
 | `502` | 所有引擎均失败 |
 
+502 的 `message` 会**逐个列出每个引擎的失败原因**，例如：
+
+```
+所有翻译引擎均失败 → index: Index-Translate-9B: Index-Translate HTTP 503: ...
+| Index-Translate-2B: Index-Translate HTTP 503: ... | google: Google 免费端点限流（429）
+```
+
+这样一眼就能看出是主引擎挂了、还是只有兜底引擎被限流。
+
+## 排查故障：/api/health
+
+翻译报错时**先打这个端点**，别靠猜：
+
+```bash
+curl https://你的域名/api/health
+```
+
+```json
+{
+  "code": 200,
+  "ok": true,
+  "deep": false,
+  "engines": [
+    { "name": "index",  "ok": true,  "ms": 320, "models": 10, "model": "Index-Translate-9B", "available": true },
+    { "name": "google", "ok": false, "ms": 88,  "status": 429, "error": "Google 免费端点限流（429）— 该出口 IP 请求过多" }
+  ],
+  "config": { "engine": "index", "model": "Index-Translate-9B", "chunk_chars": 2800, "timeout_ms": 30000, "cache_ttl": 600, "google_enabled": true, "fallback_urls": 0, "password_required": false }
+}
+```
+
+- **浅探测**（默认）：Index 只拉 `/v1/models`，不消耗推理配额
+- **深探测**：`/api/health?deep=1` 会真的翻译一句，验证端到端可用（配了口令时需带 `X-Auth-Password`）
+
+判读方式：
+
+| 现象 | 结论 |
+| --- | --- |
+| `index.ok=false` 且 `google.ok=false` | 两条链路都断了，`engines[].error` 里是真实原因 |
+| `index.ok=true` 但翻译失败 | 问题在 prompt/参数/超时，看 `/api/translate` 返回的 `message` |
+| 只有 `google.ok=false`（429） | 兜底被限流，但主引擎正常，不影响使用 |
+
+> **关于 Google 429**：`translate.googleapis.com` 按**出口 IP** 限流。Cloudflare Pages Functions 的所有请求共享少量出口 IP，所以 429 很常见，它只应作为兜底而**不应作为主引擎**。默认配置用 Index-Translate 正是为此。
+
+
 ## 实现要点
 
 这几条是照着 Index-Translate 官方调用方式对齐后定下来的，改动前请留意：
@@ -132,6 +176,21 @@ data: {"done":true,"data":"你好，世界","engine":"index","elapsed_ms":412,"c
 
 8. **SSE 解析归一化 CRLF**
    反代（nginx / Cloudflare）可能把 `\n` 改写成 `\r\n`，不归一化会解析不到事件。
+
+9. **失败要列出全部引擎的原因**
+   早期实现只保留最后一个引擎的错误，导致 Index 挂了 + Google 429 时，
+   前端只看到「Google 429」，把真正的根因盖掉了。现在逐条上报。
+
+10. **Index 内部再做一层模型降级**
+    9B / 35B 高峰期可能过载，失败后自动换 2B 重试。译文质量略降但请求不失败，
+    返回体的 `model` 字段如实反映实际使用的模型。
+
+11. **流式零输出时可安全退回非流式**
+    若 SSE 一个字都没推出去就失败（中间层缓冲/截断），改发一次非流式请求，
+    前端只是少了逐字动画；若已经推了部分内容，则绝不重试，避免重复上屏。
+
+12. **UA 与官方客户端一致**
+    `Index-Translate-Client/1.0`。陌生 UA 可能被上游拒绝或降级。
 
 ## 快速开始
 
@@ -164,6 +223,7 @@ npm start
 npm test          # 全部
 npm run test:api      # 代理链路（mock 上游，不联网）
 npm run test:stream   # 前端 SSE 解析
+npm run test:health   # 健康检查端点
 ```
 
 测试全部离线运行，不依赖任何第三方包，也不需要真实上游。

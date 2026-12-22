@@ -257,11 +257,16 @@ const App = () => {
             if (error && error.name === 'AbortError') return;
             console.error('翻译请求错误:', error);
             if (isStale()) return;
-            setMessage(t('translationError'));
+            /* 把服务端给的真实原因显示出来。以前一律吞成「网络错误」，
+               结果 Index 挂了、Google 又 429 时，用户只看到一句无用的提示。 */
+            const detail = error && error.message ? error.message : '';
+            setMessage(detail && !detail.startsWith('non-json:')
+                ? `${t('translationFailed')} ${detail}`
+                : t('translationError'));
             setIsError(true);
             setTimeout(() => {
                 setMessage('');
-            }, 3000);
+            }, 8000);
         } finally {
             if (!isStale()) setLoading(false);
         }

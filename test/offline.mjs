@@ -359,5 +359,79 @@ console.log('\n[20] 语言代码归一');
     truthy('未知语种回退中文', p2.includes('翻译为中文'));
 }
 
+console.log('\n[21] 9B 挂了自动降到 2B');
+{
+    mockFetch((url, init) => {
+        if (url.includes('index-translate')) {
+            const body = JSON.parse(init.body);
+            if (body.model === 'Index-Translate-9B') return new Response('overloaded', { status: 503 });
+            return indexJson('2B 的译文');
+        }
+        return googleJson('不该走到这里', 'en');
+    });
+    const res = await onRequestPost({ request: req({ text: uniq('Hello'), target_lang: 'ZH' }), env: {} });
+    const body = await res.json();
+
+    eq('仍然成功', res.status, 200);
+    eq('用 2B 的译文', body.data, '2B 的译文');
+    eq('模型回显 2B', body.model, 'Index-Translate-2B');
+    truthy('先试了 9B', calls.some((c) => c.body && c.body.model === 'Index-Translate-9B'));
+    truthy('再试了 2B', calls.some((c) => c.body && c.body.model === 'Index-Translate-2B'));
+    eq('没惊动 Google', calls.some((c) => c.url.includes('googleapis')), false);
+}
+
+console.log('\n[22] 已指定 2B 时不重复试同一个模型');
+{
+    mockFetch(() => new Response('overloaded', { status: 503 }));
+    await onRequestPost({ request: req({ text: uniq('Hello'), model: 'index-mt-2b' }), env: { GOOGLE_ENABLED: 'false' } });
+    const modelTries = calls.filter((c) => c.body && c.body.model);
+    eq('只试了一次 2B', modelTries.length, 2); // 2 次是 withRetry 的重试，不是模型降级
+    truthy('全是 2B', modelTries.every((c) => c.body.model === 'Index-Translate-2B'));
+}
+
+console.log('\n[23] 错误信息包含每个引擎的原因');
+{
+    mockFetch((url) => {
+        if (url.includes('index-translate')) return new Response('upstream down', { status: 503 });
+        return new Response('rate limited', { status: 429 });
+    });
+    const res = await onRequestPost({ request: req({ text: uniq('Hello'), target_lang: 'ZH' }), env: {} });
+    const body = await res.json();
+
+    eq('502', res.status, 502);
+    truthy('提到 9B', body.message.includes('Index-Translate-9B'));
+    truthy('提到 2B', body.message.includes('Index-Translate-2B'));
+    truthy('提到 google', body.message.includes('google'));
+    truthy('google 的 429 也列出', body.message.includes('429'));
+    truthy('不再只有一句 429', body.message.indexOf('Index-Translate') < body.message.indexOf('google'));
+}
+
+console.log('\n[24] 流式失败但零输出时退回非流式');
+{
+    let streamTried = false;
+    mockFetch((url, init) => {
+        if (url.includes('index-translate')) {
+            const body = JSON.parse(init.body);
+            if (body.stream && !streamTried) {
+                streamTried = true;
+                // 流式请求直接报错，一个字都没推
+                return new Response('stream broken', { status: 502 });
+            }
+            return indexJson('非流式的译文');
+        }
+        return googleJson('不该走到这里', 'en');
+    });
+
+    const res = await onRequestPost({ request: req({ text: uniq('Hello'), target_lang: 'ZH', stream: true }), env: {} });
+    const events = await readSse(res);
+    const done = events.find((e) => e.done);
+
+    truthy('最终成功', !!done);
+    eq('拿到完整译文', done && done.data, '非流式的译文');
+    const deltas = events.filter((e) => e.delta).map((e) => e.delta).join('');
+    eq('非流式结果作为 delta 推出', deltas, '非流式的译文');
+    truthy('确实先试了流式', streamTried);
+}
+
 console.log(`\n${failures === 0 ? '全部通过' : failures + ' 个用例失败'}`);
 process.exit(failures === 0 ? 0 : 1);

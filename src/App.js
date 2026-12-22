@@ -47,7 +47,12 @@ const App = () => {
     const wordLookupRef = useRef(null);
     const [detectedLanguage, setDetectedLanguage] = useState('');
     const [isComposing, setIsComposing] = useState(false);
+    /* 上次翻译的引擎与耗时，用于在界面上确认接口实际走的哪条链路 */
+    const [engineInfo, setEngineInfo] = useState(null);
     const translateTimerRef = useRef(null);
+    /* 流式请求控制：中断旧请求 + 丢弃过期响应 */
+    const abortRef = useRef(null);
+    const requestIdRef = useRef(0);
     
     const inputRef = useRef(null);
     const outputRef = useRef(null);
@@ -74,9 +79,11 @@ const App = () => {
         localStorage.setItem('translationHistory', JSON.stringify(history));
     }, [history]);
 
-    const saveToHistory = (sourceText, translatedText, sourceLang, targetLang, detectedLang) => {
+    /* useCallback 包裹：否则每次渲染都会重建，连带 handleTranslate 失效，
+       自动翻译的防抖定时器会被反复重置而永不触发 */
+    const saveToHistory = useCallback((sourceText, translatedText, sourceLang, targetLang, detectedLang) => {
         if (!sourceText.trim() || !translatedText.trim()) return;
-        
+
         const newHistoryItem = {
             id: Date.now(),
             sourceText: sourceText,
@@ -85,16 +92,27 @@ const App = () => {
             targetLang: targetLang,
             timestamp: new Date().toISOString()
         };
-        
-        setHistory(prev => [newHistoryItem, ...prev].slice(0, 50)); // Keep only the last 50 items
-    };
 
-    /* 公共翻译请求：整段与点词复用同一套 fetch + 解析逻辑 */
-    const translateText = useCallback(async (inputText, srcLang, tgtLang) => {
+        setHistory(prev => {
+            // 与上一条完全相同的翻译不重复入栈（防抖 + 流式收尾会触发两次）
+            const head = prev[0];
+            if (head && head.sourceText === sourceText && head.targetLang === targetLang && head.translatedText === translatedText) {
+                return prev;
+            }
+            return [newHistoryItem, ...prev].slice(0, 50);
+        });
+    }, []);
+
+    /* 公共翻译请求：整段与点词复用同一套 fetch + 解析逻辑
+     * onDelta 传入时走 SSE 流式，逐片段回调；否则返回一次性 JSON。 */
+    const translateText = useCallback(async (inputText, srcLang, tgtLang, options = {}) => {
+        const { onDelta, signal, stream = false } = options;
+
         const body = { text: inputText, target_lang: tgtLang };
         if (srcLang && srcLang !== 'AUTO') {
             body.source_lang = srcLang;
         }
+        if (stream) body.stream = true;
 
         const headers = { 'Content-Type': 'application/json' };
         if (password) {
@@ -104,9 +122,67 @@ const App = () => {
         const response = await fetch('/api/translate', {
             method: 'POST',
             headers,
-            body: JSON.stringify(body)
+            body: JSON.stringify(body),
+            signal
         });
 
+        const contentType = response.headers.get('Content-Type') || '';
+
+        /* SSE：逐事件解析，delta 片段即时回调 */
+        if (stream && response.ok && contentType.includes('text/event-stream') && response.body) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let full = '';
+            let meta = { code: 200, data: '' };
+
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                /* 归一化 CRLF：反代（nginx/CF）可能把换行改写成 \r\n，
+                   那样 'data: x\r\n\r\n' 里就找不到 '\n\n' 分隔符了 */
+                buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+                const events = buffer.split('\n\n');
+                buffer = events.pop() || '';
+
+                for (const event of events) {
+                    for (const line of event.split('\n')) {
+                        const trimmed = line.trim();
+                        if (!trimmed.startsWith('data:')) continue;
+                        const raw = trimmed.slice(5).trim();
+                        if (!raw) continue;
+                        let obj;
+                        try {
+                            obj = JSON.parse(raw);
+                        } catch (e) {
+                            continue;
+                        }
+                        if (obj.error) throw new Error(obj.error);
+                        if (obj.delta) {
+                            full += obj.delta;
+                            if (onDelta) onDelta(obj.delta, full);
+                        }
+                        if (obj.done) {
+                            meta = {
+                                code: 200,
+                                data: obj.data != null ? obj.data : full,
+                                detected_language: obj.detected_language || '',
+                                engine: obj.engine,
+                                model: obj.model,
+                                elapsed_ms: obj.elapsed_ms,
+                                chunks: obj.chunks
+                            };
+                        }
+                    }
+                }
+            }
+
+            if (meta.data === '') meta.data = full;
+            return meta;
+        }
+
+        /* JSON 回退路径 */
         const rawText = await response.text();
         let data;
         try {
@@ -118,27 +194,57 @@ const App = () => {
         return data;
     }, [password]);
 
+    /* 流式翻译：逐片段渲染，新请求自动中断旧请求，避免竞态串台 */
     const handleTranslate = useCallback(async () => {
-        if (!text.trim()) return;
-        setLoading(true);
-        try {
-            const data = await translateText(text, sourceLang, targetLang);
+        const input = text.trim();
+        if (!input) return;
 
-            if (data.code === 200) {
+        if (abortRef.current) abortRef.current.abort();
+        const controller = new AbortController();
+        abortRef.current = controller;
+        requestIdRef.current += 1;
+        const requestId = requestIdRef.current;
+
+        const isStale = () => requestId !== requestIdRef.current;
+
+        setLoading(true);
+        /* 不在这里清空译文：等首个 delta 到达时整体替换，
+           避免流式开始前输出框闪一下空白 */
+
+        try {
+            const data = await translateText(input, sourceLang, targetLang, {
+                stream: true,
+                signal: controller.signal,
+                onDelta: (delta, full) => {
+                    if (isStale()) return;
+                    setTranslatedText(full);
+                    setOutputCharCount(full.length);
+                }
+            });
+
+            if (isStale()) return;
+
+            if (data.code === 200 && data.data) {
                 setTranslatedText(data.data);
                 setOutputCharCount(data.data.length);
                 setMessage(t('translationSuccess'));
                 setIsError(false);
-                
-                // If language was auto-detected, store the detected language
-                if (sourceLang === 'AUTO' && data.detected_language) {
-                    setDetectedLanguage(data.detected_language);
-                    saveToHistory(text, data.data, sourceLang, targetLang, data.detected_language);
+                setEngineInfo({
+                    engine: data.engine || '',
+                    model: data.model || '',
+                    cached: !!data.cached,
+                    elapsed: typeof data.elapsed_ms === 'number' ? data.elapsed_ms : null,
+                    chunks: data.chunks || 1
+                });
+
+                const detected = data.detected_language || '';
+                if (sourceLang === 'AUTO' && detected) {
+                    setDetectedLanguage(detected);
+                    saveToHistory(input, data.data, sourceLang, targetLang, detected);
                 } else {
-                    saveToHistory(text, data.data, sourceLang, targetLang);
+                    saveToHistory(input, data.data, sourceLang, targetLang);
                 }
             } else {
-                // 显示服务器返回的具体错误信息（含诊断片段），便于定位
                 const errMsg = data.snippet ? `${data.message} ${data.snippet}` : data.message;
                 setMessage(errMsg || t('translationFailed'));
                 setIsError(true);
@@ -148,16 +254,18 @@ const App = () => {
                 setMessage('');
             }, 3000);
         } catch (error) {
+            if (error && error.name === 'AbortError') return;
             console.error('翻译请求错误:', error);
+            if (isStale()) return;
             setMessage(t('translationError'));
             setIsError(true);
             setTimeout(() => {
                 setMessage('');
             }, 3000);
         } finally {
-            setLoading(false);
+            if (!isStale()) setLoading(false);
         }
-    }, [text, targetLang, sourceLang, t, password]);
+    }, [text, targetLang, sourceLang, t, saveToHistory, translateText]);
 
     useEffect(() => {
         if (autoTranslate && !isComposing && text.trim()) {
@@ -176,6 +284,14 @@ const App = () => {
         clearTimeout(wordTimerRef.current);
         setWordLookup(null);
         wordLookupRef.current = null;
+        // 立即中断在途流式请求：否则旧译文会在防抖窗口内继续写进输出框
+        requestIdRef.current += 1;
+        if (abortRef.current) {
+            abortRef.current.abort();
+            abortRef.current = null;
+        }
+        // 被中断的请求不会再走 finally，这里手动收尾，否则按钮永久禁用
+        setLoading(false);
     };
 
     /* textarea 自适应高度：内容增长时自动变高 */
@@ -185,12 +301,17 @@ const App = () => {
         el.style.height = el.scrollHeight + 'px';
     };
 
-    /* 光标所在单词提取 + 防抖单译 */
+    /* 光标所在单词提取 + 防抖单译
+     * 点词是次要功能：不做流式、失败静默，且与主翻译共用同一代理但走缓存，
+     * 避免用户反复点同一个词时重复消耗上游配额。 */
     const handleWordSelect = (e) => {
         const el = e.target;
         const start = el.selectionStart;
         const value = el.value || '';
         if (!value.trim() || start === null) return;
+        /* 有选区时说明用户在选词，不是移动光标，不触发点词 */
+        if (el.selectionEnd !== start) return;
+
         /* 向前后扩展取当前词（空格/标点分隔） */
         const before = value.slice(0, start);
         const after = value.slice(start);
@@ -198,21 +319,23 @@ const App = () => {
         const rightMatch = after.match(/^[\w\u00C0-\u024F\u4e00-\u9FFF]+/);
         const word = (leftMatch ? leftMatch[0] : '') + (rightMatch ? rightMatch[0] : '');
         if (!word) return;
+        /* 单字符 / 纯数字 / 纯标点没有查询价值，省一次请求 */
+        if (word.length < 2 || /^[\d\s]+$/.test(word)) return;
+        /* 已经是目标语言时点词没有意义 */
+        if (word === wordLookupRef.current) return;
 
         clearTimeout(wordTimerRef.current);
-        /* 同一词重复选中不重复请求 */
-        if (wordLookupRef.current === word) return;
         wordTimerRef.current = setTimeout(async () => {
             try {
                 const data = await translateText(word, sourceLang, targetLang);
-                if (data && data.code === 200) {
+                if (data && data.code === 200 && data.data) {
                     wordLookupRef.current = word;
                     setWordLookup({ word, target: data.data });
                 }
             } catch (err) {
                 /* 静默失败，不打扰用户 */
             }
-        }, 400);
+        }, 450);
     };
 
     const handleComposition = (e) => {
@@ -242,8 +365,12 @@ const App = () => {
         autoResize(outputRef.current);
     }, [text, translatedText]);
 
-    /* 卸载时清理点词防抖定时器 */
-    useEffect(() => () => clearTimeout(wordTimerRef.current), []);
+    /* 卸载时清理点词防抖定时器，并中断进行中的流式请求 */
+    useEffect(() => () => {
+        clearTimeout(wordTimerRef.current);
+        clearTimeout(translateTimerRef.current);
+        if (abortRef.current) abortRef.current.abort();
+    }, []);
 
     useEffect(() => {
         // 首先尝试从localStorage获取用户之前选择的语言
@@ -584,13 +711,30 @@ const App = () => {
                     />
                     <div className="info-bar">
                         <div className="char-count">{t('charCount')}: {outputCharCount}</div>
-                        <button 
-                            onClick={() => handleCopy(translatedText)} 
-                            className="copy-button"
-                            disabled={!translatedText.trim()}
-                        >
-                            {t('copy')}
-                        </button>
+                        <div className="info-bar-right">
+                            {engineInfo && engineInfo.engine && (
+                                <span
+                                    className="engine-badge"
+                                    title={[
+                                        `engine: ${engineInfo.engine}`,
+                                        engineInfo.model ? `model: ${engineInfo.model}` : '',
+                                        engineInfo.elapsed != null ? `elapsed: ${engineInfo.elapsed}ms` : '',
+                                        engineInfo.chunks > 1 ? `chunks: ${engineInfo.chunks}` : '',
+                                        engineInfo.cached ? 'cache: hit' : ''
+                                    ].filter(Boolean).join('\n')}
+                                >
+                                    {engineInfo.cached ? `${engineInfo.engine} · cache` : engineInfo.engine}
+                                    {engineInfo.elapsed != null && !engineInfo.cached ? ` · ${(engineInfo.elapsed / 1000).toFixed(2)}s` : ''}
+                                </span>
+                            )}
+                            <button
+                                onClick={() => handleCopy(translatedText)}
+                                className="copy-button"
+                                disabled={!translatedText.trim()}
+                            >
+                                {t('copy')}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>

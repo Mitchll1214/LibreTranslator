@@ -92,5 +92,12 @@
     "ZH": "Chinesisch",
     "ZH-HANS": "Chinesisch (Vereinfacht)",
     "ZH-HANT": "Chinesisch (Traditionell)"
-  }
+  },
+  "settings": "Einstellungen",
+  "theme": "Design",
+  "themeSystem": "System folgen",
+  "themeLight": "Hell",
+  "themeDark": "Dunkel",
+  "orShortcut": "oder",
+  "closePanel": "Panel schließen"
 }

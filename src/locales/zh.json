@@ -92,5 +92,12 @@
     "ZH": "中文",
     "ZH-HANS": "中文（简体）",
     "ZH-HANT": "中文（繁体）"
-  }
+  },
+  "settings": "外观与设置",
+  "theme": "主题",
+  "themeSystem": "跟随系统",
+  "themeLight": "浅色",
+  "themeDark": "深色",
+  "orShortcut": "或",
+  "closePanel": "关闭面板"
 }

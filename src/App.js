@@ -6,6 +6,8 @@ const sourceLanguages = ['AUTO', 'ZH', 'AR', 'BG', 'CS', 'DA', 'DE', 'EL', 'EN',
 
 const targetLanguages = ['ZH', 'ZH-HANS', 'ZH-HANT', 'AR', 'BG', 'CS', 'DA', 'DE', 'EL', 'EN', 'EN-GB', 'EN-US', 'ES', 'ET', 'FI', 'FR', 'HU', 'ID', 'IT', 'JA', 'KO', 'LT', 'LV', 'NB', 'NL', 'PL', 'PT', 'PT-BR', 'PT-PT', 'RO', 'RU', 'SK', 'SL', 'SV', 'TR', 'UK'];
 
+const themeOptions = ['system', 'light', 'dark'];
+
 /* 内联 SVG 图标（Lucide 风格，stroke=currentColor，跟随主题色）
  * 避免用 emoji 作功能图标（跨平台样式不一致） */
 const Icon = ({ name, size = 16, className = '' }) => {
@@ -15,6 +17,15 @@ const Icon = ({ name, size = 16, className = '' }) => {
         x: <><path d="M18 6L6 18" /><path d="M6 6l12 12" /></>,
         swap: <><path d="M17 1l4 4-4 4" /><path d="M3 5h18" /><path d="M7 23l-4-4 4-4" /><path d="M21 19H3" /></>,
         translate: <><path d="M4 5h7" /><path d="M9 3v2c0 4.97-1 8-4 10" /><path d="M5 9c0 4 2 7 6 9" /><path d="M14 5l5 14" /><path d="M12 11h7" /></>,
+        settings: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" /></>,
+        check: <><path d="M20 6L9 17l-5-5" /></>,
+        copy: <><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
+        trash: <><path d="M3 6h18" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" /></>,
+        sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="M4.93 4.93l1.41 1.41" /><path d="M17.66 17.66l1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="M6.34 17.66l-1.41 1.41" /><path d="M19.07 4.93l-1.41 1.41" /></>,
+        moon: <><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></>,
+        monitor: <><rect x="2" y="3" width="20" height="14" rx="2" ry="2" /><path d="M8 21h8" /><path d="M12 17v4" /></>,
+        arrowRight: <><path d="M5 12h14" /><path d="M12 5l7 7-7 7" /></>,
+        plus: <><path d="M12 5v14" /><path d="M5 12h14" /></>,
     };
     return (
         <svg className={`icon ${className}`} width={size} height={size} viewBox="0 0 24 24" fill="none"
@@ -49,19 +60,27 @@ const App = () => {
     const [isComposing, setIsComposing] = useState(false);
     /* 上次翻译的引擎与耗时，用于在界面上确认接口实际走的哪条链路 */
     const [engineInfo, setEngineInfo] = useState(null);
+    /* 外观设置：主题（跟随系统 / 浅色 / 深色）与设置面板 */
+    const [themePref, setThemePref] = useState('system');
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [copiedField, setCopiedField] = useState('');
     const translateTimerRef = useRef(null);
     /* 流式请求控制：中断旧请求 + 丢弃过期响应 */
     const abortRef = useRef(null);
     const requestIdRef = useRef(0);
-    
+
     const inputRef = useRef(null);
     const outputRef = useRef(null);
+    const historyCloseRef = useRef(null);
+    const historyButtonRef = useRef(null);
+    const settingsCloseRef = useRef(null);
+    const settingsButtonRef = useRef(null);
 
     useEffect(() => {
         if (!process.env.REACT_APP_PASSWORD) {
             setIsAuthenticated(true);
         }
-        
+
         // Load translation history from localStorage
         const savedHistory = localStorage.getItem('translationHistory');
         if (savedHistory) {
@@ -72,12 +91,80 @@ const App = () => {
                 localStorage.removeItem('translationHistory');
             }
         }
+
+        // 恢复主题偏好
+        const savedTheme = localStorage.getItem('themePreference');
+        if (savedTheme && themeOptions.includes(savedTheme)) {
+            setThemePref(savedTheme);
+        }
     }, []);
 
     useEffect(() => {
         // Save history to localStorage whenever it changes
         localStorage.setItem('translationHistory', JSON.stringify(history));
     }, [history]);
+
+    /* 主题：在根节点写 data-theme，CSS 只按该属性切换 token。
+       跟随系统时不写属性，交给 prefers-color-scheme 媒体查询。 */
+    useEffect(() => {
+        const root = document.documentElement;
+        if (themePref === 'system') {
+            root.removeAttribute('data-theme');
+        } else {
+            root.setAttribute('data-theme', themePref);
+        }
+    }, [themePref]);
+
+    const changeTheme = (next) => {
+        setThemePref(next);
+        localStorage.setItem('themePreference', next);
+    };
+
+    /* 面板（历史 / 设置）的键盘可访问性：Esc 关闭、打开时聚焦关闭按钮、
+       关闭后把焦点还给触发按钮、Tab 在面板内循环 */
+    useEffect(() => {
+        const isOpen = historyOpen || settingsOpen;
+        if (!isOpen) return undefined;
+
+        const panel = historyOpen
+            ? document.querySelector('.history-panel')
+            : document.querySelector('.settings-panel');
+        const closeButton = historyOpen ? historyCloseRef.current : settingsCloseRef.current;
+
+        const handleKeyDown = (e) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setHistoryOpen(false);
+                setSettingsOpen(false);
+                return;
+            }
+            if (e.key !== 'Tab' || !panel) return;
+            const focusables = panel.querySelectorAll(
+                'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+            );
+            if (!focusables.length) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+                e.preventDefault();
+                first.focus();
+            }
+        };
+
+        document.addEventListener('keydown', handleKeyDown);
+        document.body.classList.add('overlay-open');
+        if (closeButton) closeButton.focus();
+
+        return () => {
+            document.removeEventListener('keydown', handleKeyDown);
+            document.body.classList.remove('overlay-open');
+            const trigger = historyOpen ? historyButtonRef.current : settingsButtonRef.current;
+            if (trigger) trigger.focus();
+        };
+    }, [historyOpen, settingsOpen]);
 
     /* useCallback 包裹：否则每次渲染都会重建，连带 handleTranslate 失效，
        自动翻译的防抖定时器会被反复重置而永不触发 */
@@ -380,18 +467,18 @@ const App = () => {
     useEffect(() => {
         // 首先尝试从localStorage获取用户之前选择的语言
         const savedLanguage = localStorage.getItem('uiLanguage');
-        
+
         if (savedLanguage && ['zh', 'de', 'en'].includes(savedLanguage)) {
             i18n.changeLanguage(savedLanguage);
         } else {
             // 如果没有保存的语言，则从浏览器设置中检测
             const userLang = navigator.language || navigator.userLanguage;
             let detectedLang = 'en'; // 默认为英语
-            
+
             // 处理常见的中文变体
             if (userLang.startsWith('zh')) {
                 detectedLang = 'zh';
-            } 
+            }
             // 处理常见的德语变体
             else if (userLang.startsWith('de')) {
                 detectedLang = 'de';
@@ -400,7 +487,7 @@ const App = () => {
             else if (userLang.startsWith('en')) {
                 detectedLang = 'en';
             }
-            
+
             i18n.changeLanguage(detectedLang);
             // 保存检测到的语言
             localStorage.setItem('uiLanguage', detectedLang);
@@ -415,19 +502,19 @@ const App = () => {
                 handleTranslate();
             }
         };
-        
+
         // 输入框获得焦点时的处理
         const handleFocus = () => {
             // 可以在这里添加其他逻辑
         };
-        
+
         // 添加事件监听
         const inputElement = inputRef.current;
         if (inputElement) {
             inputElement.addEventListener('blur', handleBlur);
             inputElement.addEventListener('focus', handleFocus);
         }
-        
+
         return () => {
             // 清除事件监听
             if (inputElement) {
@@ -442,11 +529,15 @@ const App = () => {
         setOutputCharCount(e.target.value.length);
     };
 
-    const handleCopy = (textToCopy) => {
+    const handleCopy = (textToCopy, field) => {
         navigator.clipboard.writeText(textToCopy)
             .then(() => {
                 setMessage(t('copySuccess'));
                 setIsError(false);
+                if (field) {
+                    setCopiedField(field);
+                    setTimeout(() => setCopiedField(''), 1500);
+                }
             })
             .catch(() => {
                 setMessage(t('copyFailed'));
@@ -457,11 +548,11 @@ const App = () => {
             setMessage('');
         }, 2000);
     };
-    
+
     const handleSpeak = (text, lang) => {
         if ('speechSynthesis' in window) {
             const utterance = new SpeechSynthesisUtterance(text);
-            
+
             // Set the language - simplify the language code if needed
             let langCode = lang;
             if (langCode.includes('-')) {
@@ -470,7 +561,7 @@ const App = () => {
             } else {
                 langCode = langCode.toLowerCase();
             }
-            
+
             utterance.lang = langCode;
             speechSynthesis.speak(utterance);
         }
@@ -481,7 +572,7 @@ const App = () => {
             const tempLang = sourceLang;
             setSourceLang(targetLang);
             setTargetLang(tempLang);
-            
+
             // Also swap the text
             setTranslatedText(text);
             setText(translatedText);
@@ -507,7 +598,7 @@ const App = () => {
         i18n.changeLanguage(newLang);
         localStorage.setItem('uiLanguage', newLang);
     };
-    
+
     const loadFromHistory = (item) => {
         setText(item.sourceText);
         setTranslatedText(item.translatedText);
@@ -517,14 +608,14 @@ const App = () => {
         setTargetLang(item.targetLang);
         setHistoryOpen(false);
     };
-    
+
     const clearHistory = () => {
         if (window.confirm(t('clearHistoryConfirm'))) {
             setHistory([]);
             localStorage.removeItem('translationHistory');
         }
     };
-    
+
     const clearText = (field) => {
         if (field === 'input') {
             setText('');
@@ -535,43 +626,65 @@ const App = () => {
         }
     };
 
+    const themeLabels = {
+        system: t('themeSystem'),
+        light: t('themeLight'),
+        dark: t('themeDark'),
+    };
+
+    const themeIcons = {
+        system: 'monitor',
+        light: 'sun',
+        dark: 'moon',
+    };
+
+    const sourceLanguageLabel = sourceLang === 'AUTO'
+        ? t('sourceLanguages.AUTO')
+        : t(`sourceLanguages.${sourceLang}`);
+
+    const i18nOptions = ['en', 'zh', 'de'].includes(i18n.language) ? i18n.language : 'en';
+
     if (!isAuthenticated) {
         return (
-            <div className="password-container">
-                <h1>Mitchll LibreTranslator</h1>
-                <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder={t('enterPassword')}
-                    onKeyDown={(e) => e.key === 'Enter' && handlePasswordSubmit()}
-                />
-                <button onClick={handlePasswordSubmit}>{t('submit')}</button>
-                {message && (
-                    <div className={`message ${isError ? 'error' : 'success'}`}>
-                        {message}
-                    </div>
-                )}
+            <div className="auth-screen">
+                <div className="password-container">
+                    <div className="auth-brand" aria-hidden="true"><Icon name="translate" size={22} /></div>
+                    <h1>Mitchll LibreTranslator</h1>
+                    <label className="sr-only" htmlFor="auth-password">{t('enterPassword')}</label>
+                    <input
+                        id="auth-password"
+                        type="password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={t('enterPassword')}
+                        onKeyDown={(e) => e.key === 'Enter' && handlePasswordSubmit()}
+                        autoComplete="current-password"
+                    />
+                    <button type="button" onClick={handlePasswordSubmit}>{t('submit')}</button>
+                    {message && (
+                        <div className={`message ${isError ? 'error' : 'success'}`} role={isError ? 'alert' : 'status'}>
+                            {message}
+                        </div>
+                    )}
+                </div>
             </div>
         );
     }
 
     return (
         <div className="container">
-            <div className="app-header">
-                <h1 className="app-title">
-                    <span className="app-title-mark" aria-hidden="true"><Icon name="swap" size={20} /></span>
-                    <span>Mitchll LibreTranslator</span>
-                </h1>
-                <div className="app-controls">
-                    <div className="language-switcher">
-                        <label>Lang:</label>
-                        <select onChange={changeLanguage} value={i18n.language}>
-                            <option value="en">English</option>
-                            <option value="zh">中文</option>
-                            <option value="de">Deutsch</option>
-                        </select>
+            <header className="app-header">
+                <div className="brand">
+                    <span className="brand-mark" aria-hidden="true"><Icon name="swap" size={20} /></span>
+                    <div className="brand-copy">
+                        <h1 className="app-title">Mitchll LibreTranslator</h1>
+                        <p className="app-tagline">
+                            {sourceLanguageLabel} <span aria-hidden="true">→</span>{' '}
+                            {t(`targetLanguages.${targetLang}`)}
+                        </p>
                     </div>
+                </div>
+                <div className="app-controls">
                     <div className="auto-translate">
                         <label>
                             <input
@@ -582,205 +695,282 @@ const App = () => {
                             {t('autoTranslate')}
                         </label>
                     </div>
+                    <button
+                        type="button"
+                        className="rail-button"
+                        onClick={() => setHistoryOpen(true)}
+                        title={t('history')}
+                        aria-label={t('history')}
+                        ref={historyButtonRef}
+                    >
+                        <Icon name="history" size={18} />
+                    </button>
+                    <button
+                        type="button"
+                        className="rail-button"
+                        onClick={() => setSettingsOpen(true)}
+                        title={t('settings')}
+                        aria-label={t('settings')}
+                        ref={settingsButtonRef}
+                    >
+                        <Icon name="settings" size={18} />
+                    </button>
                 </div>
-            </div>
-            
-            <div className="features-bar">
-                <button 
-                    className="feature-button" 
-                    onClick={() => setHistoryOpen(true)}
-                    title={t('history')}
+            </header>
+
+            <main>
+                <div
+                    className={`workspace${loading ? ' is-translating' : ''}`}
+                    aria-busy={loading}
+                    aria-label={loading ? t('translating') : undefined}
                 >
-                    <span className="feature-icon"><Icon name="history" /></span> {t('history')}
-                </button>
-                {/* Additional feature buttons could be added here */}
-            </div>
-            
-            <div className="workspace">
-                <div className="language-selection">
-                    <select value={sourceLang} onChange={(e) => setSourceLang(e.target.value)}>
-                    {sourceLanguages.map(langCode => (
-                        <option key={langCode} value={langCode}>
-                            {langCode === 'AUTO' ? t('sourceLanguages.AUTO') : t(`sourceLanguages.${langCode}`)}
-                        </option>
-                    ))}
-                </select>
-                <button onClick={handleSwapLanguages} className="swap-button" title={t('swapLanguages')} aria-label={t('swapLanguages')}><Icon name="swap" size={18} /></button>
-                <select value={targetLang} onChange={(e) => setTargetLang(e.target.value)}>
-                    {targetLanguages.map(langCode => (
-                        <option key={langCode} value={langCode}>
-                            {t(`targetLanguages.${langCode}`)}
-                        </option>
-                    ))}
-                </select>
-            </div>
-            
-            <div className="text-areas">
-                <div className="textarea-container">
-                    <div className="textarea-header">
-                        <div className="textarea-header-language">
-                            {sourceLang === 'AUTO' ? t('sourceLanguages.AUTO') : t(`sourceLanguages.${sourceLang}`)}
-                            {sourceLang === 'AUTO' && detectedLanguage && ` (${t(`sourceLanguages.${detectedLanguage}`)})` }
-                        </div>
-                        <div className="textarea-actions">
-                            {autoTranslate && (
-                                <div className="translation-pending-indicator" title={t('translating')}>⋯</div>
-                            )}
-                            <button 
-                                className="action-button" 
-                                onClick={() => handleSpeak(text, detectedLanguage || sourceLang)}
-                                title={t('speak')}
-                                aria-label={t('speak')}
-                                disabled={!text.trim()}
+                    <div className="language-bar">
+                        <label className="language-field" htmlFor="source-language">
+                            <span className="language-field-label">{t('selectLanguage')}</span>
+                            <select
+                                id="source-language"
+                                value={sourceLang}
+                                onChange={(e) => setSourceLang(e.target.value)}
                             >
-                                <Icon name="speaker" size={15} />
-                            </button>
-                            <button 
-                                className="action-button" 
-                                onClick={() => clearText('input')} 
-                                title={t('clearText')}
-                                aria-label={t('clearText')}
-                                disabled={!text.trim()}
-                            >
-                                <Icon name="x" size={15} />
-                            </button>
-                        </div>
-                    </div>
-                    <textarea
-                        ref={inputRef}
-                        value={text}
-                        onChange={handleTextChange}
-                        onInput={(e) => autoResize(e.target)}
-                        onCompositionStart={handleComposition}
-                        onCompositionEnd={handleComposition}
-                        onKeyDown={handleKeyDown}
-                        onSelect={handleWordSelect}
-                        placeholder={t('inputPlaceholder')}
-                    />
-                    <div className="info-bar">
-                        <div className="char-count">{t('charCount')}: {inputCharCount}</div>
-                        <button 
-                            onClick={() => handleCopy(text)} 
-                            className="copy-button" 
-                            disabled={!text.trim()}
+                                {sourceLanguages.map(langCode => (
+                                    <option key={langCode} value={langCode}>
+                                        {langCode === 'AUTO' ? t('sourceLanguages.AUTO') : t(`sourceLanguages.${langCode}`)}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <button
+                            type="button"
+                            onClick={handleSwapLanguages}
+                            className="swap-button"
+                            title={t('swapLanguages')}
+                            aria-label={t('swapLanguages')}
+                            disabled={sourceLang === 'AUTO'}
                         >
-                            {t('copy')}
+                            <Icon name="swap" size={18} />
                         </button>
-                    </div>
-                </div>
-                
-                <div className="textarea-container">
-                    <div className="textarea-header">
-                        <div className="textarea-header-language">
-                            {t(`targetLanguages.${targetLang}`)}
-                        </div>
-                        <div className="textarea-actions">
-                            <button 
-                                className="action-button" 
-                                onClick={() => handleSpeak(translatedText, targetLang)}
-                                title={t('speak')}
-                                aria-label={t('speak')}
-                                disabled={!translatedText.trim()}
+                        <label className="language-field" htmlFor="target-language">
+                            <span className="language-field-label">{t('selectLanguage')}</span>
+                            <select
+                                id="target-language"
+                                value={targetLang}
+                                onChange={(e) => setTargetLang(e.target.value)}
                             >
-                                <Icon name="speaker" size={15} />
-                            </button>
-                            <button 
-                                className="action-button" 
-                                onClick={() => clearText('output')}
-                                title={t('clearText')}
-                                aria-label={t('clearText')}
-                                disabled={!translatedText.trim()}
-                            >
-                                <Icon name="x" size={15} />
-                            </button>
-                        </div>
+                                {targetLanguages.map(langCode => (
+                                    <option key={langCode} value={langCode}>
+                                        {t(`targetLanguages.${langCode}`)}
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
                     </div>
-                    {wordLookup && (
-                        <div className="word-lookup" role="status" aria-live="polite">
-                            <span className="word-lookup-word">{wordLookup.word}</span>
-                            <span className="word-lookup-caret" aria-hidden="true">→</span>
-                            <span className="word-lookup-target">{wordLookup.target}</span>
-                            <button
-                                className="word-lookup-close"
-                                onClick={() => setWordLookup(null)}
-                                aria-label={t('clearText')}
-                            ><Icon name="x" size={12} /></button>
-                        </div>
-                    )}
-                    <textarea
-                        ref={outputRef}
-                        value={translatedText}
-                        onChange={handleOutputChange}
-                        onInput={(e) => autoResize(e.target)}
-                        placeholder={t('outputPlaceholder')}
-                    />
-                    <div className="info-bar">
-                        <div className="char-count">{t('charCount')}: {outputCharCount}</div>
-                        <div className="info-bar-right">
-                            {engineInfo && engineInfo.engine && (
-                                <span
-                                    className="engine-badge"
-                                    title={[
-                                        `engine: ${engineInfo.engine}`,
-                                        engineInfo.model ? `model: ${engineInfo.model}` : '',
-                                        engineInfo.elapsed != null ? `elapsed: ${engineInfo.elapsed}ms` : '',
-                                        engineInfo.chunks > 1 ? `chunks: ${engineInfo.chunks}` : '',
-                                        engineInfo.cached ? 'cache: hit' : ''
-                                    ].filter(Boolean).join('\n')}
+
+                    <div className="text-areas">
+                        <div className="textarea-container">
+                            <div className="textarea-header">
+                                <div className="textarea-header-language">
+                                    {sourceLanguageLabel}
+                                    {sourceLang === 'AUTO' && detectedLanguage && ` (${t(`sourceLanguages.${detectedLanguage}`)})`}
+                                </div>
+                                <div className="textarea-actions">
+                                    <button
+                                        type="button"
+                                        className="action-button"
+                                        onClick={() => handleSpeak(text, detectedLanguage || sourceLang)}
+                                        title={t('speak')}
+                                        aria-label={t('speak')}
+                                        disabled={!text.trim()}
+                                    >
+                                        <Icon name="speaker" size={15} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="action-button"
+                                        onClick={() => clearText('input')}
+                                        title={t('clearText')}
+                                        aria-label={t('clearText')}
+                                        disabled={!text.trim()}
+                                    >
+                                        <Icon name="x" size={15} />
+                                    </button>
+                                </div>
+                            </div>
+                            <textarea
+                                ref={inputRef}
+                                value={text}
+                                onChange={handleTextChange}
+                                onInput={(e) => autoResize(e.target)}
+                                onCompositionStart={handleComposition}
+                                onCompositionEnd={handleComposition}
+                                onKeyDown={handleKeyDown}
+                                onSelect={handleWordSelect}
+                                placeholder={t('inputPlaceholder')}
+                                aria-label={t('inputPlaceholder')}
+                            />
+                            <div className="info-bar">
+                                <div className="char-count">{t('charCount')}: {inputCharCount}</div>
+                                <button
+                                    type="button"
+                                    onClick={() => handleCopy(text, 'input')}
+                                    className="copy-button"
+                                    disabled={!text.trim()}
                                 >
-                                    {engineInfo.cached ? `${engineInfo.engine} · cache` : engineInfo.engine}
-                                    {engineInfo.elapsed != null && !engineInfo.cached ? ` · ${(engineInfo.elapsed / 1000).toFixed(2)}s` : ''}
-                                </span>
+                                    <Icon name={copiedField === 'input' ? 'check' : 'copy'} size={13} />
+                                    {copiedField === 'input' ? t('copySuccess') : t('copy')}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="textarea-container textarea-container--output">
+                            <div className="textarea-header">
+                                <div className="textarea-header-language">
+                                    {t(`targetLanguages.${targetLang}`)}
+                                </div>
+                                <div className="textarea-actions">
+                                    {loading && (
+                                        <span className="translation-pending-indicator" title={t('translating')} aria-hidden="true">
+                                            <Icon name="translate" size={14} />
+                                        </span>
+                                    )}
+                                    <button
+                                        type="button"
+                                        className="action-button"
+                                        onClick={() => handleSpeak(translatedText, targetLang)}
+                                        title={t('speak')}
+                                        aria-label={t('speak')}
+                                        disabled={!translatedText.trim()}
+                                    >
+                                        <Icon name="speaker" size={15} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="action-button"
+                                        onClick={() => clearText('output')}
+                                        title={t('clearText')}
+                                        aria-label={t('clearText')}
+                                        disabled={!translatedText.trim()}
+                                    >
+                                        <Icon name="x" size={15} />
+                                    </button>
+                                </div>
+                            </div>
+                            {wordLookup && (
+                                <div className="word-lookup" role="status" aria-live="polite">
+                                    <span className="word-lookup-word">{wordLookup.word}</span>
+                                    <span className="word-lookup-caret" aria-hidden="true">→</span>
+                                    <span className="word-lookup-target">{wordLookup.target}</span>
+                                    <button
+                                        type="button"
+                                        className="word-lookup-close"
+                                        onClick={() => setWordLookup(null)}
+                                        aria-label={t('closePanel')}
+                                    ><Icon name="x" size={12} /></button>
+                                </div>
                             )}
-                            <button
-                                onClick={() => handleCopy(translatedText)}
-                                className="copy-button"
-                                disabled={!translatedText.trim()}
-                            >
-                                {t('copy')}
-                            </button>
+                            <textarea
+                                ref={outputRef}
+                                value={translatedText}
+                                onChange={handleOutputChange}
+                                onInput={(e) => autoResize(e.target)}
+                                placeholder={t('outputPlaceholder')}
+                                aria-label={t('outputPlaceholder')}
+                            />
+                            <div className="info-bar">
+                                <div className="char-count">{t('charCount')}: {outputCharCount}</div>
+                                <div className="info-bar-right">
+                                    {engineInfo && engineInfo.engine && (
+                                        <span
+                                            className="engine-badge"
+                                            title={[
+                                                `engine: ${engineInfo.engine}`,
+                                                engineInfo.model ? `model: ${engineInfo.model}` : '',
+                                                engineInfo.elapsed != null ? `elapsed: ${engineInfo.elapsed}ms` : '',
+                                                engineInfo.chunks > 1 ? `chunks: ${engineInfo.chunks}` : '',
+                                                engineInfo.cached ? 'cache: hit' : ''
+                                            ].filter(Boolean).join('\n')}
+                                        >
+                                            {engineInfo.cached ? `${engineInfo.engine} · cache` : engineInfo.engine}
+                                            {engineInfo.elapsed != null && !engineInfo.cached ? ` · ${(engineInfo.elapsed / 1000).toFixed(2)}s` : ''}
+                                        </span>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => handleCopy(translatedText, 'output')}
+                                        className="copy-button"
+                                        disabled={!translatedText.trim()}
+                                    >
+                                        <Icon name={copiedField === 'output' ? 'check' : 'copy'} size={13} />
+                                        {copiedField === 'output' ? t('copySuccess') : t('copy')}
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
-            </div>
-            
-            <div className="translate-wrap">
-                <button 
-                    onClick={handleTranslate} 
-                    disabled={loading || !text.trim()} 
-                    className="translate-button"
-                >
-                    <span className="translate-button-icon"><Icon name="translate" size={17} /></span>
-                    {loading ? t('translating') : t('translate')}
-                </button>
-            </div>
-            </div>{/* workspace */}
-            
+
+                <div className="action-bar">
+                    <button
+                        type="button"
+                        onClick={handleTranslate}
+                        disabled={loading || !text.trim()}
+                        className="translate-button"
+                    >
+                        <span className="translate-button-icon"><Icon name="translate" size={17} /></span>
+                        {loading ? t('translating') : t('translate')}
+                        {!loading && (
+                            <kbd className="translate-shortcut">
+                                {t('orShortcut')} Ctrl+Enter
+                            </kbd>
+                        )}
+                    </button>
+                </div>
+            </main>
+
             {message && (
-                <div className={`message ${isError ? 'error' : 'success'}`}>
+                <div
+                    className={`message ${isError ? 'error' : 'success'}`}
+                    role={isError ? 'alert' : 'status'}
+                    aria-live={isError ? 'assertive' : 'polite'}
+                >
                     {message}
                 </div>
             )}
-            
+
             <footer className="footer">
                 <span className="footer-copyright">© {new Date().getFullYear()} Mitchll LibreTranslator</span>
                 <span className="footer-sep" aria-hidden="true">·</span>
                 <a href="https://github.com/Mitchll1214/LibreTranslator" target="_blank" rel="noopener noreferrer" className="footer-link">GitHub</a>
             </footer>
-            
+
             {/* History Panel */}
-            <div className={`history-panel ${historyOpen ? 'open' : ''}`}>
+            <div className={`scrim ${historyOpen ? 'open' : ''}`} onClick={() => setHistoryOpen(false)} aria-hidden="true" />
+            <aside
+                className={`history-panel ${historyOpen ? 'open' : ''}`}
+                aria-hidden={!historyOpen}
+                aria-label={t('history')}
+                inert={historyOpen ? undefined : ''}
+            >
                 <div className="history-header">
-                    <h2 className="history-title">{t('history')}</h2>
-                    <button className="close-history" onClick={() => setHistoryOpen(false)}>×</button>
+                    <h2 className="history-title">
+                        <Icon name="history" size={18} />
+                        {t('history')}
+                    </h2>
+                    <button
+                        type="button"
+                        className="close-history"
+                        onClick={() => setHistoryOpen(false)}
+                        aria-label={t('closePanel')}
+                        ref={historyCloseRef}
+                    ><Icon name="x" size={18} /></button>
                 </div>
                 <div className="history-items">
                     {history.length > 0 ? (
                         <>
                             {history.map(item => (
-                                <div 
-                                    key={item.id} 
-                                    className="history-item" 
+                                <button
+                                    type="button"
+                                    key={item.id}
+                                    className="history-item"
                                     onClick={() => loadFromHistory(item)}
                                 >
                                     <div className="history-item-text">{item.sourceText}</div>
@@ -788,19 +978,72 @@ const App = () => {
                                     <div className="history-item-langs">
                                         {item.sourceLang === 'AUTO' ? t('sourceLanguages.AUTO') : t(`sourceLanguages.${item.sourceLang}`)} → {t(`targetLanguages.${item.targetLang}`)}
                                     </div>
-                                </div>
+                                </button>
                             ))}
-                            <button className="clear-history" onClick={clearHistory}>
+                            <button type="button" className="clear-history" onClick={clearHistory}>
+                                <Icon name="trash" size={14} />
                                 {t('clearHistory')}
                             </button>
                         </>
                     ) : (
                         <div className="history-empty">
+                            <span className="history-empty-icon" aria-hidden="true"><Icon name="history" size={22} /></span>
                             {t('noHistory')}
                         </div>
                     )}
                 </div>
-            </div>
+            </aside>
+
+            {/* Settings Panel */}
+            <div className={`scrim ${settingsOpen ? 'open' : ''}`} onClick={() => setSettingsOpen(false)} aria-hidden="true" />
+            <aside
+                className={`settings-panel ${settingsOpen ? 'open' : ''}`}
+                aria-hidden={!settingsOpen}
+                aria-label={t('settings')}
+                inert={settingsOpen ? undefined : ''}
+            >
+                <div className="settings-header">
+                    <h2 className="settings-title">
+                        <Icon name="settings" size={18} />
+                        {t('settings')}
+                    </h2>
+                    <button
+                        type="button"
+                        className="close-history"
+                        onClick={() => setSettingsOpen(false)}
+                        aria-label={t('closePanel')}
+                        ref={settingsCloseRef}
+                    ><Icon name="x" size={18} /></button>
+                </div>
+                <div className="settings-body">
+                    <div className="settings-group">
+                        <h3 className="settings-group-title">{t('theme')}</h3>
+                        <div className="theme-options" role="radiogroup" aria-label={t('theme')}>
+                            {themeOptions.map(opt => (
+                                <button
+                                    type="button"
+                                    key={opt}
+                                    role="radio"
+                                    aria-checked={themePref === opt}
+                                    className={`theme-option ${themePref === opt ? 'is-active' : ''}`}
+                                    onClick={() => changeTheme(opt)}
+                                >
+                                    <Icon name={themeIcons[opt]} size={16} />
+                                    <span>{themeLabels[opt]}</span>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="settings-group">
+                        <label className="settings-group-title" htmlFor="ui-language">{t('selectLanguage')}</label>
+                        <select id="ui-language" className="settings-select" onChange={changeLanguage} value={i18nOptions}>
+                            <option value="en">English</option>
+                            <option value="zh">中文</option>
+                            <option value="de">Deutsch</option>
+                        </select>
+                    </div>
+                </div>
+            </aside>
         </div>
     );
 };
